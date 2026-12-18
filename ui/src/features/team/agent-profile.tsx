@@ -108,14 +108,15 @@ export function useAgentProfile(agentId: string | null) {
     setSwitching(false);
     if (ok) loadModels();
   };
-  const switchAllowed = canSwitchAgent({ role: agent?.role ?? '', currentProvider: runningAccount?.provider ?? engineId, currentModel: currentSwitchModel(accountModel), model: switchModel, currentAccount: runningAccount ?? accountModel, provider: switchProvider, launcher: switchLauncher, discovery: models?.launchers, accounts: models?.accounts, chosen: switchChosen });
+  const switchAllowed = canSwitchAgent({ role: agent?.role ?? '', currentProvider: runningAccount?.provider ?? engineId, currentModel: currentSwitchModel(accountModel), model: switchModel, currentAccount: runningAccount ?? accountModel, provider: switchProvider, launcher: switchLauncher, discovery: models?.launchers, accounts: models?.accounts, chosen: switchChosen, agentRunning: !!runningAccount, sessionIdRecorded: agent?.sessionIdRecorded });
+  const switchNotReady = !agent?.sessionIdRecorded && !!runningAccount && !switchAllowed && !switching;
   const needsLauncherRefresh = ['claude', 'codex'].includes(switchProvider) && models?.launchers?.status !== 'ok';
   const blocked = (['color', 'persona', 'tone', 'autonomy', 'yolo'] as const).map((k) => fieldReason(k)).find(Boolean);
 
   return {
     agent, form, setForm, models, model, setModel, teamApi, loadModels, modelsError,
     accountModel, accountSelection, engineId, runningAccount, savedLauncher, fieldReason,
-    switchAllowed, needsLauncherRefresh, switching, switchProvider, setSwitchProvider,
+    switchAllowed, switchNotReady, needsLauncherRefresh, switching, switchProvider, setSwitchProvider,
     switchModel, setSwitchModel, switchLauncher, setSwitchLauncher, setSwitchChosen,
     switchMessage, switchEngine, switchNeedsSignIn, setSwitchNeedsSignIn,
     blocked, saving, changes, modelChanged, save, restart,
@@ -127,7 +128,7 @@ export function AgentProfileForm({ profile, compact = false }: { profile: Return
   const {
     agent, form, setForm, models, model, setModel, teamApi, loadModels, modelsError,
     accountSelection, engineId, runningAccount, savedLauncher, fieldReason,
-    switchAllowed, needsLauncherRefresh, switching, switchProvider, setSwitchProvider,
+    switchAllowed, switchNotReady, needsLauncherRefresh, switching, switchProvider, setSwitchProvider,
     switchModel, setSwitchModel, switchLauncher, setSwitchLauncher, setSwitchChosen,
     switchMessage, switchEngine, switchNeedsSignIn, setSwitchNeedsSignIn,
     blocked, saving, changes, modelChanged, save, restart,
@@ -174,6 +175,7 @@ export function AgentProfileForm({ profile, compact = false }: { profile: Return
           {needsLauncherRefresh && <Button size="sm" variant="outline" onClick={async () => { await dispatch({ type: 'launchers.refresh' }); loadModels(); }}>Refresh account choices</Button>}
           <Button size="sm" variant="outline" disabled={switching || !switchAllowed} onClick={() => void switchEngine()}>{switching ? 'Switching…' : `Switch to ${models?.engines.find((entry) => entry.id === switchProvider)?.label ?? switchProvider} · start fresh`}</Button>
         </fieldset>
+        {switchNotReady && !switching && <span className="text-muted-foreground mt-2 block text-xs" role="status">Recording session identity — the switch becomes available once the session starts. If this message persists, restart the agent to recover.</span>}
         {switchMessage && <span className="text-muted-foreground mt-2 block text-xs" role="status">{switchMessage}</span>}
         {switchNeedsSignIn && !switching && (switchProvider === 'claude' || switchProvider === 'codex') && (
           <div className="mt-2">

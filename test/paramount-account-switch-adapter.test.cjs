@@ -124,3 +124,11 @@ test('production missing-session refusal is observable and never stops the proce
  assert.ok(f.context.diagnostics.some(e=>e.reason==='session-missing'&&e.outcome==='fail'));
  assert.ok(!f.context.diagnostics.some(e=>e.phase==='stop-current'));
 });
+test('session-missing guard refuses with the expected error when activePty exists but no session recorded', async t => {
+ const f = fixture(t, {});
+ f.context.hive.lastSession = () => undefined;
+ const result = await f.switch('god', f.target);
+ assert.equal(result.ok, false);
+ assert.ok(result.error?.includes('no saved resume identity'), `expected session-missing sentinel; got: ${result.error}`);
+ assert.strictEqual(f.calls.filter(c => c === 'kill').length, 0, 'guard must not stop current session on refusal');
+});

@@ -40,6 +40,7 @@ export interface Agent {
   tone?: string;
   autonomy?: string;
   yolo?: boolean; // per-agent override of the floor setting
+  sessionIdRecorded?: boolean; // true once hive.lastSession() has a value for this agent
 }
 
 export type ChatKind = 'agent' | 'group' | 'channel';
