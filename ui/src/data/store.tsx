@@ -203,6 +203,13 @@ export function useActionError() {
   return { error, clear: store.clearActionError };
 }
 
+/** Returns the store's imperative action-error getter. Safe to call inside async handlers
+ *  right after a failed dispatch — the closure variable is set before dispatch resolves. */
+export function useGetActionError() {
+  const store = useStore();
+  return store.getActionError;
+}
+
 /** agent.update is learned per field: the core refusing one field must not disable the others. */
 function unsupportedKey(c: Command): string {
   return c.type === 'agent.update' ? `agent.update:${Object.keys(c.patch).sort().join(',')}` : c.type;

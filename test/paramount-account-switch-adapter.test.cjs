@@ -47,6 +47,24 @@ test('stopped god rollback restores absent session without starting old process'
 test('auth refusal preserves old process and startup state',async t=>{
  const f=fixture(t,{authFail:true});assert.equal((await f.switch('god',f.target)).ok,false);assert.equal(f.calls.includes('kill'),false);assert.equal(f.starts.length,0);assert.equal(f.session(),'original-session');
 });
+test('auth refusal error message is the sign-in sentinel the Council UI reads to show inline sign-in', async t => {
+ for (const authState of ['signed-out', 'expired', 'unknown']) {
+  const f = fixture(t, {});
+  f.context.engineSignIn.refresh = async () => ({ state: authState });
+  const result = await f.switch('god', f.target);
+  assert.equal(result.ok, false, `auth state "${authState}" should refuse the switch`);
+  assert.ok(result.error?.startsWith('Sign in to the selected account'), `auth state "${authState}" must carry the sign-in sentinel; got: ${result.error}`);
+  assert.equal(f.calls.includes('kill'), false, `auth state "${authState}" must not stop the current session`);
+ }
+});
+test('auth refusal records the specific auth trace reason and not a generic error', async t => {
+ for (const [authState, reason] of [['signed-out', 'auth-signed-out'], ['expired', 'auth-expired'], ['unknown', 'auth-unknown']]) {
+  const f = fixture(t, {});
+  f.context.engineSignIn.refresh = async () => ({ state: authState });
+  await f.switch('god', f.target);
+  assert.ok(f.context.diagnostics.some(e => e.reason === reason && e.outcome === 'fail'), `auth state "${authState}" should emit reason "${reason}"`);
+ }
+});
 test('partial target start and uncertain cleanup cannot spawn rollback duplicate',async t=>{
  const f=fixture(t,{partialThrow:true,cleanupFail:true});const r=await f.switch('god',f.target);assert.equal(r.ok,false);assert.equal(r.rollbackError,'cleanup uncertain');assert.equal(f.context.spawns.length,1);
 });
