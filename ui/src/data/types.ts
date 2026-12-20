@@ -2,7 +2,7 @@
 // nothing about your org, people or repos is written into components.
 
 export type Role = 'paramount' | 'lead' | 'co-lead' | 'worker' | 'ephemeral' | 'watcher';
-export type AgentStatus = 'working' | 'waiting' | 'constrained' | 'idle' | 'crashed';
+export type AgentStatus = 'working' | 'waiting' | 'constrained' | 'idle' | 'crashed' | 'compacting';
 
 export interface Agent {
   id: string;
@@ -29,6 +29,8 @@ export interface Agent {
   contextPct: number | null;
   costUsd?: number | null;
   breaker?: string;
+  /** True when the agent's terminal output contained a provider usage-limit message. */
+  providerLimited?: boolean;
   bundle: string;
   skills: string[];
   mcps: string[];
@@ -132,6 +134,8 @@ export interface Card {
   tokens: number;
   origin: string;
   people: string[];
+  /** Human-editable unblock checklist items, persisted on the card (NSC-257). */
+  blockItems?: string[];
 }
 
 export type ActivityKind = 'message' | 'tool' | 'edit' | 'ticket' | 'breaker' | 'question' | 'lifecycle';
@@ -262,6 +266,14 @@ export interface AuditEntry {
   contextFor: string[];
 }
 
+export interface FloorProduct {
+  id: string;
+  name: string;
+  color?: string;
+  repo?: string;
+  description?: string;
+}
+
 export interface Objective {
   id: string;
   title: string;
@@ -313,7 +325,7 @@ export interface OrchestratorFailure { agentId: string; provider: string; resume
  *  window yet (launch); `newFloor`: New Floor… is choosing a floor to start as its own process. */
 export type FloorProbeState = 'free' | 'held' | 'missing' | 'current' | 'data-folder';
 export interface FloorChoice { pending: boolean; newFloor: boolean; last: string | null; recents: Array<{ path: string; exists: boolean; state: FloorProbeState; heldBy?: string }> }
-export interface FloorSetup { floorLock?: FloorLockState; choice?: FloorChoice; launchers?: import('./paramount-api').CouncilLauncherDiscovery; complete: boolean; harnessHome: string | null; suggestedHome: string; engines: FloorSetupEngine[] }
+export interface FloorSetup { floorLock?: FloorLockState; choice?: FloorChoice; ruleStarters?: string[]; launchers?: import('./paramount-api').CouncilLauncherDiscovery; complete: boolean; harnessHome: string | null; suggestedHome: string; engines: FloorSetupEngine[] }
 
 export interface Snapshot {
   /** Missing on providers without a setup stage (the sample provider); treat as set up. */
@@ -332,6 +344,8 @@ export interface Snapshot {
   /** Providers whose automatic login reminders are silenced ("Don't ask again"). Absent = none muted. */
   mutedSignInReminders?: string[];
   objectives: Objective[];
+  products?: FloorProduct[];
+  productAssignments?: Record<string, string>;
   wins: Win[];
   me: Account;
   agents: Agent[];

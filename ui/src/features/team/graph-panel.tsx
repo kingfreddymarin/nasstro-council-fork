@@ -6,12 +6,12 @@ import { Button } from '@/components/animate-ui/components/buttons/button';
 import { GraphHud } from './graph-hud';
 import type { CardStatus } from '@/data/types';
 import { useAgentActionTargets } from './agent-action-menu';
-import { AGENT_H, AGENT_W, agentKey, buildGraphLayout, cardKey, CARD_H, CARD_W, GRAPH_WIDTH, teamKey, TEAM_H, TEAM_W, triggerKey, TRIGGER_H, TRIGGER_W, UNASSIGNED, visibleTeamChain, YOU, type GraphBox } from './graph-model';
+import { AGENT_H, AGENT_W, agentKey, buildGraphLayout, cardKey, CARD_H, CARD_W, DEFAULT_GRAPH_SIZE, GRAPH_SIZE_OPTIONS, GRAPH_WIDTH, readGraphSize, teamKey, TEAM_H, TEAM_W, triggerKey, TRIGGER_H, TRIGGER_W, UNASSIGNED, visibleTeamChain, YOU, type GraphBox, type GraphSizeKey } from './graph-model';
 import { useGraphPlacement } from './use-graph-placement';
 
 const activeStroke = 'stroke-yellow-700 dark:stroke-yellow-300';
 const neutralStroke = 'stroke-neutral-500';
-const agentStroke = { working: activeStroke, waiting: activeStroke, constrained: neutralStroke, idle: neutralStroke, crashed: neutralStroke };
+const agentStroke = { working: activeStroke, waiting: activeStroke, constrained: neutralStroke, idle: neutralStroke, crashed: neutralStroke, compacting: activeStroke };
 const cardStroke: Record<CardStatus, string> = { blocked: activeStroke, doing: activeStroke, review: neutralStroke, todo: neutralStroke, backlog: neutralStroke, done: neutralStroke };
 const cardLabel: Record<CardStatus, string> = { blocked: 'Blocked', doing: 'Doing', review: 'In review', todo: 'To do', backlog: 'Backlog', done: 'Done' };
 const toolbarButton = 'rounded px-2 py-1 font-medium hover:bg-neutral-200 dark:hover:bg-neutral-700 focus-visible:outline-2 focus-visible:outline-current disabled:opacity-40';
@@ -50,6 +50,20 @@ export function GraphPanel({ onOpen }: { onOpen: (id: string) => void }) {
 type Selection = { kind: 'agent' | 'card' | 'automation' | 'owner' | 'operator' | 'connection' | 'team'; id: string };
 const NO_TEAMS = [] as const;
 
+/** Small padlock badge drawn at a node's top-right corner when the node is locked. */
+function LockBadge({ w, h }: { w: number; h: number }) {
+  const cx = w / 2 - 7, cy = -h / 2 + 7;
+  return (
+    <g transform={`translate(${cx} ${cy})`} aria-hidden="true">
+      <circle r="6" className="fill-neutral-800 stroke-neutral-100 dark:fill-neutral-200 dark:stroke-neutral-800" strokeWidth="1" />
+      {/* shackle */}
+      <path d="M-2.5,-4.5 a2.5,2.5 0 0 1 5,0 v2 h-5 z" className="fill-neutral-100 dark:fill-neutral-800" />
+      {/* body */}
+      <rect x="-3.5" y="-2.5" width="7" height="5.5" rx="1" className="fill-neutral-100 dark:fill-neutral-800" />
+    </g>
+  );
+}
+
 function FloorGraph({ storageKey, onOpen }: { storageKey: string; onOpen: (id: string) => void }) {
   const [selection, setSelection] = React.useState<Selection>();
   const opener = React.useRef<Element | null>(null);
@@ -63,6 +77,13 @@ function FloorGraph({ storageKey, onOpen }: { storageKey: string; onOpen: (id: s
       opener.current.focus({ preventScroll: true });
     }
   }, []);
+  const [graphSize, setGraphSizeState] = React.useState<GraphSizeKey>(() => readGraphSize(storageKey));
+  function setGraphSize(key: GraphSizeKey) {
+    setGraphSizeState(key);
+    try { localStorage.setItem(storageKey + ':size', key); } catch {}
+  }
+  const svgWidth = GRAPH_SIZE_OPTIONS.find((o) => o.key === graphSize)?.width ?? GRAPH_WIDTH;
+
   const me = useFloor((s) => s.me);
   const agents = useFloor((s) => s.agents);
   const teams = useFloor((s) => s.teams) ?? NO_TEAMS;
@@ -95,7 +116,7 @@ function FloorGraph({ storageKey, onOpen }: { storageKey: string; onOpen: (id: s
   const rootId = (agents.find((a) => a.role === 'paramount') ?? agents.find((a) => !a.reportsTo))?.id;
   const triggers = React.useMemo(() => automations.filter((a) => a.enabled).slice(0, 4), [automations]);
   const { slots, tasks, height } = React.useMemo(() => buildGraphLayout(agents, cards, triggers.map((t) => t.id), teams.map((team) => team.id)), [agents, cards, triggers, teams]);
-  const { displayed, bind, notice, reset, canReset } = useGraphPlacement(storageKey, slots, height, svg);
+  const { displayed, bind, notice, reset, canReset, locks, toggleLock } = useGraphPlacement(storageKey, slots, height, svg);
   const root = rootId ? displayed[agentKey(rootId)] : undefined;
   const agent = selection?.kind === 'agent' ? agentsById.get(selection.id) : undefined;
   const card = selection?.kind === 'card' ? cards.find((entry) => entry.key === selection.id) : undefined;
@@ -144,6 +165,14 @@ function FloorGraph({ storageKey, onOpen }: { storageKey: string; onOpen: (id: s
         <button type="button" className={toolbarButton} onClick={() => scroll.current?.scrollTo(0, 0)}>Top</button>
         <button type="button" className={toolbarButton} onClick={jumpToTask} disabled={!tasks.nodes.length}>Tasks</button>
         <button type="button" className={toolbarButton} onClick={reset} disabled={!canReset}>Reset layout</button>
+        <span className="text-neutral-500 dark:text-neutral-500" aria-hidden="true">|</span>
+        {GRAPH_SIZE_OPTIONS.map((o) => (
+          <button key={o.key} type="button"
+            aria-label={`Graph size ${o.label}`}
+            aria-pressed={graphSize === o.key}
+            className={`${toolbarButton}${graphSize === o.key ? ' bg-neutral-200 font-semibold dark:bg-neutral-700' : ''}`}
+            onClick={() => setGraphSize(o.key)}>{o.label}</button>
+        ))}
       </div>
       <div className="flex shrink-0 flex-wrap gap-x-3 gap-y-1 text-[11px] text-neutral-600 dark:text-neutral-400" aria-label="Connection types">
         <span><span aria-hidden="true">━ </span>Reporting / ownership</span>
@@ -155,7 +184,7 @@ function FloorGraph({ storageKey, onOpen }: { storageKey: string; onOpen: (id: s
       <span className="sr-only" role="status">{notice}</span>
       <div className="relative flex min-h-0 flex-1">
         <div ref={scroll} data-graph-scroll className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain rounded-lg bg-neutral-100 dark:bg-neutral-900">
-          <svg onClick={(event) => { if (!(event.target as Element).closest('[role="button"]')) dismiss(false); }} ref={svg} viewBox={`0 0 ${GRAPH_WIDTH} ${height}`} role="group" aria-label="Team graph" className="block h-auto w-full min-w-[36rem]">
+          <svg onClick={(event) => { if (!(event.target as Element).closest('[role="button"]')) dismiss(false); }} ref={svg} viewBox={`0 0 ${GRAPH_WIDTH} ${height}`} role="group" aria-label="Team graph" style={{ width: svgWidth }} className="block h-auto min-w-[36rem]">
             <defs>
               {[[AGENT_W, AGENT_H], [CARD_W, CARD_H], [TRIGGER_W, TRIGGER_H], [TEAM_W, TEAM_H]].map(([width, h]) => (
                 <clipPath id={`${clipId}-${width}`} key={width}><rect x={-width / 2 + 7} y={-h / 2} width={width - 14} height={h} /></clipPath>
@@ -186,9 +215,11 @@ function FloorGraph({ storageKey, onOpen }: { storageKey: string; onOpen: (id: s
             {triggers.map((t) => {
               const id = triggerKey(t.id);
               const { x, y, width, height: h } = displayed[id];
-              return <g key={id} {...bind(id, t.name, () => select('automation', t.id))} data-graph-node={id} aria-label={`Automation ${t.name}.`} aria-describedby={hintId} transform={`translate(${x} ${y})`}>
+              const locked = locks.has(id);
+              return <g key={id} {...bind(id, t.name, () => select('automation', t.id), undefined, locked)} data-graph-node={id} aria-label={`Automation ${t.name}.${locked ? ' Locked.' : ''}`} aria-describedby={hintId} transform={`translate(${x} ${y})`}>
                 <rect x={-width / 2} y={-h / 2} width={width} height={h} rx="7" className="fill-white stroke-neutral-500 dark:fill-neutral-950" strokeDasharray="3 3" />
                 <text x="0" y="4" clipPath={`url(#${clipId}-${width})`} textAnchor="middle" fontSize="11" fill="currentColor" className="text-black dark:text-white">{clip(t.name, 21)}</text>
+                {locked && <LockBadge w={width} h={h} />}
                 <title>{t.name}</title>
               </g>;
             })}
@@ -199,7 +230,8 @@ function FloorGraph({ storageKey, onOpen }: { storageKey: string; onOpen: (id: s
               const summary = `${counts?.open ?? 0} open · ${counts?.blocked ?? 0} blocked`;
               const team = a.teamNames?.join(', ');
               const label = `${a.name}, ${statusMeta[a.status].label}. ${team ? `${team}. ` : ''}${summary}. Right-click or Shift+F10 for agent actions.`;
-              return <g key={id} {...bind(id, a.name, () => select('agent', a.id), actionTargets[a.id]?.onKeyDown)} onContextMenu={actionTargets[a.id]?.onContextMenu} data-graph-node={id} aria-label={label} aria-describedby={hintId} transform={`translate(${x} ${y})`}>
+              const locked = locks.has(id);
+              return <g key={id} {...bind(id, a.name, () => select('agent', a.id), actionTargets[a.id]?.onKeyDown, locked)} onContextMenu={actionTargets[a.id]?.onContextMenu} data-graph-node={id} aria-label={`${label}${locked ? ' Locked.' : ''}`} aria-describedby={hintId} transform={`translate(${x} ${y})`}>
                 <rect x={-width / 2} y={-h / 2} width={width} height={h} rx="9" className="fill-white stroke-neutral-400 dark:fill-neutral-950 dark:stroke-neutral-600" strokeWidth="2" />
                 <circle cy="-17" r="11" className={`fill-neutral-100 dark:fill-neutral-800 ${agentStroke[a.status]}`} strokeWidth="2" />
                 <text y="-14" textAnchor="middle" fontSize="8" fontFamily="var(--font-mono)" fill="currentColor" className="text-black dark:text-white">{a.initials}</text>
@@ -208,20 +240,23 @@ function FloorGraph({ storageKey, onOpen }: { storageKey: string; onOpen: (id: s
                   <text y="15" fontSize="9" className="text-neutral-600 dark:text-neutral-400">{team && clip(team, 18)}</text>
                   <text y={team ? 25 : 19} fontSize="9" className="text-neutral-600 dark:text-neutral-400">{summary}</text>
                 </g>
-                <title>{[a.name, team, statusMeta[a.status].label].filter(Boolean).join(' · ')}</title>
+                {locked && <LockBadge w={width} h={h} />}
+                <title>{[a.name, team, statusMeta[a.status].label, locked ? 'Locked' : ''].filter(Boolean).join(' · ')}</title>
               </g>;
             })}
             {teams.map((entry) => {
               const id = teamKey(entry.id);
               const { x, y, width, height: h } = displayed[id];
-              return <g key={id} {...bind(id, entry.name, () => select('team', entry.id))} data-graph-node={id}
-                aria-label={`Team ${entry.name}${entry.objective ? `: ${entry.objective}` : ''}`} aria-describedby={hintId} transform={`translate(${x} ${y})`}>
+              const locked = locks.has(id);
+              return <g key={id} {...bind(id, entry.name, () => select('team', entry.id), undefined, locked)} data-graph-node={id}
+                aria-label={`Team ${entry.name}${entry.objective ? `: ${entry.objective}` : ''}${locked ? '. Locked.' : ''}`} aria-describedby={hintId} transform={`translate(${x} ${y})`}>
                 <rect x={-width / 2} y={-h / 2} width={width} height={h} rx="7" className={`fill-white dark:fill-neutral-950 ${activeStroke}`} strokeWidth="2" />
                 <g clipPath={`url(#${clipId}-${width})`} textAnchor="middle" fill="currentColor">
                   <text y={entry.objective ? -2 : 4} fontSize="11" fontWeight="600">{clip(entry.name, 25)}</text>
                   {entry.objective && <text y="11" fontSize="9" className="text-neutral-600 dark:text-neutral-400">{clip(entry.objective, 29)}</text>}
                 </g>
-                <title>{entry.name}{entry.objective ? ` · ${entry.objective}` : ''}</title>
+                {locked && <LockBadge w={width} h={h} />}
+                <title>{entry.name}{entry.objective ? ` · ${entry.objective}` : ''}{locked ? ' · Locked' : ''}</title>
               </g>;
             })}
             {tasks.columns.map((c) => {
@@ -238,13 +273,15 @@ function FloorGraph({ storageKey, onOpen }: { storageKey: string; onOpen: (id: s
               const owner = agentsById.get(n.agentId)?.name ?? 'unassigned';
               const status = `${cardLabel[n.status]}${n.priority ? `, ${n.priority}` : ''}`;
               const label = `Card ${n.key}: ${n.title}. ${status}. Owner ${owner}.`;
-              return <g key={id} {...bind(id, n.key, () => select('card', n.key))} data-graph-node={id} data-task-node={n.key} aria-label={label} aria-describedby={hintId} transform={`translate(${x} ${y})`}>
+              const locked = locks.has(id);
+              return <g key={id} {...bind(id, n.key, () => select('card', n.key), undefined, locked)} data-graph-node={id} data-task-node={n.key} aria-label={`${label}${locked ? ' Locked.' : ''}`} aria-describedby={hintId} transform={`translate(${x} ${y})`}>
                 <rect x={-width / 2} y={-h / 2} width={width} height={h} rx="6" className={`fill-white dark:fill-neutral-950 ${cardStroke[n.status]}`} strokeWidth="2" />
                 <g clipPath={`url(#${clipId}-${width})`} textAnchor="middle" fill="currentColor">
                   <text y="-2" fontSize="9" className="text-neutral-600 dark:text-neutral-400">{clip(`${n.key} · ${status}`, 23)}</text>
                   <text y="10" fontSize="10" className="text-black dark:text-white">{clip(n.title, 19)}</text>
                 </g>
-                <title>{label}</title>
+                {locked && <LockBadge w={width} h={h} />}
+                <title>{label}{locked ? ' · Locked' : ''}</title>
               </g>;
             })}
           </svg>
@@ -255,15 +292,24 @@ function FloorGraph({ storageKey, onOpen }: { storageKey: string; onOpen: (id: s
             {agent.doing && <p>{agent.doing}</p>}
             {agent.teamNames?.length ? <p>{agent.teamNames.join(', ')}</p> : null}
             <p>{countsByAgent.get(agent.id)?.open ?? 0} open · {countsByAgent.get(agent.id)?.blocked ?? 0} blocked</p>
+            <Button variant="outline" size="sm" onClick={() => toggleLock(agentKey(agent.id), agent.name)}>
+              {locks.has(agentKey(agent.id)) ? 'Unlock position' : 'Lock position'}
+            </Button>
             <Button variant="outline" size="sm" onClick={() => onOpen(agent.id)}>Open agent profile</Button>
           </>}
           {card && <>
             <p>{cardLabel[card.status]}{card.priority && ` · ${card.priority}`} · {agentsById.get(card.agentId)?.name ?? 'Unassigned'}</p>
             {card.description && <p className="whitespace-pre-wrap">{card.description}</p>}
+            <Button variant="outline" size="sm" onClick={() => toggleLock(cardKey(card.key), card.key)}>
+              {locks.has(cardKey(card.key)) ? 'Unlock position' : 'Lock position'}
+            </Button>
             <Button variant="outline" size="sm" onClick={() => go('board', { card: card.key })}>Open on Board</Button>
           </>}
           {team && <>
             {team.objective && <p className="whitespace-pre-wrap">{team.objective}</p>}
+            <Button variant="outline" size="sm" onClick={() => toggleLock(teamKey(team.id), team.name)}>
+              {locks.has(teamKey(team.id)) ? 'Unlock position' : 'Lock position'}
+            </Button>
             <h4 className="font-semibold">Work chain</h4>
             <ul className="grid gap-1">
               {teamChains.get(team.id)?.map(({ id, parentId }) => (
@@ -278,6 +324,9 @@ function FloorGraph({ storageKey, onOpen }: { storageKey: string; onOpen: (id: s
           {automation && <>
             <p>{automation.enabled ? 'Enabled' : 'Disabled'}{automation.when && ` · ${automation.when}`}</p>
             {automation.then && <p className="whitespace-pre-wrap">{automation.then}</p>}
+            <Button variant="outline" size="sm" onClick={() => toggleLock(triggerKey(automation.id), automation.name)}>
+              {locks.has(triggerKey(automation.id)) ? 'Unlock position' : 'Lock position'}
+            </Button>
           </>}
           {owner && cards.filter((entry) => entry.status !== 'done' && (agentsById.has(entry.agentId) ? entry.agentId : UNASSIGNED) === owner).map((entry) => (
             <Button key={entry.key} variant="ghost" size="sm" className="h-auto justify-start whitespace-normal text-left" onClick={() => setSelection({ kind: 'card', id: entry.key })}>{entry.key} · {entry.title}</Button>

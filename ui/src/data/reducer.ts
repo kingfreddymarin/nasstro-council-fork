@@ -71,6 +71,23 @@ export function applyEvent(s: Snapshot, ev: FloorEvent): Snapshot {
       const { type: _type, ...view } = c;
       return { ...s, chatView: { ...s.chatView, ...view } };
     }
+    case 'products.set': {
+      const existing = s.products ?? [];
+      const updated = existing.some((p) => p.id === c.product.id)
+        ? existing.map((p) => p.id === c.product.id ? { ...p, ...c.product } : p)
+        : [...existing, { ...c.product }];
+      return { ...s, products: updated };
+    }
+    case 'products.delete':
+      return { ...s, products: (s.products ?? []).filter((p) => p.id !== c.productId) };
+    case 'products.assign': {
+      const current = { ...(s.productAssignments ?? {}) };
+      for (const [agentId, productId] of Object.entries(c.assignments)) {
+        if (productId === null) delete current[agentId];
+        else current[agentId] = productId;
+      }
+      return { ...s, productAssignments: current };
+    }
     case 'notification.act': {
       const n = s.notifications.find((x) => x.id === c.notificationId);
       if (!n) return s;
@@ -93,6 +110,9 @@ export function applyEvent(s: Snapshot, ev: FloorEvent): Snapshot {
         key: c.key, title: c.title, status: c.status ?? 'todo', priority: c.priority === 1 ? 'P1' : c.priority === 3 ? 'P3' : 'P2',
         agentId: c.assignee ?? '', created: ev.at, createdBy: 'you', updated: ev.at, description: c.description ?? '',
         plan: [], doneMeans: [], tags: [], refs: [], tokens: 0, origin: 'you', people: [],
+        ...(c.parentId ? { parentId: c.parentId } : {}),
+        ...(Array.isArray(c.dependsOn) && c.dependsOn.length > 0 ? { dependsOn: c.dependsOn.join(', ') } : {}),
+        ...(Array.isArray(c.blockItems) && c.blockItems.length > 0 ? { blockItems: c.blockItems } : {}),
       };
       return audit({ ...s, cards: [...s.cards, card] }, ev, 'Created card', card.key, card.title, c.assignee ? [c.assignee] : []);
     }
@@ -115,6 +135,7 @@ export function applyEvent(s: Snapshot, ev: FloorEvent): Snapshot {
         ...(priorityStr !== undefined ? { priority: priorityStr } : {}),
         ...(c.patch.assignee !== undefined ? { agentId: c.patch.assignee } : {}),
         ...(c.patch.parentId !== undefined ? { parentId: c.patch.parentId || undefined } : {}),
+        ...(c.patch.blockItems !== undefined ? { blockItems: c.patch.blockItems } : {}),
         updated: ev.at,
       });
       const detail = Object.entries(c.patch).map(([k, v]) => `${k} = ${v}`).join(', ');

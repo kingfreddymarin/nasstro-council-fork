@@ -147,6 +147,39 @@ export function buildGraphLayout(agents: readonly { id: string; reportsTo?: stri
   return { height, slots, tasks };
 }
 
+// ── Graph size (user-chosen canvas width, persisted per floor) ───────────────────────────────
+export const GRAPH_SIZE_OPTIONS = [
+  { key: 'sm',  label: 'S',  width: 580  },
+  { key: 'md',  label: 'M',  width: 780  },
+  { key: 'lg',  label: 'L',  width: 1100 },
+  { key: 'xl',  label: 'XL', width: 1500 },
+] as const;
+export type GraphSizeKey = (typeof GRAPH_SIZE_OPTIONS)[number]['key'];
+export const DEFAULT_GRAPH_SIZE: GraphSizeKey = 'md';
+
+export function readGraphSize(storageKey: string): GraphSizeKey {
+  try {
+    const val = localStorage.getItem(storageKey + ':size');
+    return GRAPH_SIZE_OPTIONS.find((o) => o.key === val)?.key ?? DEFAULT_GRAPH_SIZE;
+  } catch {
+    return DEFAULT_GRAPH_SIZE;
+  }
+}
+
+// ── Node locks (per-node drag lock, persisted per floor) ─────────────────────────────────────
+export function readLocks(storageKey: string): Set<string> {
+  try {
+    const val = JSON.parse(localStorage.getItem(storageKey + ':locked') ?? 'null');
+    return Array.isArray(val) ? new Set(val as string[]) : new Set<string>();
+  } catch {
+    return new Set<string>();
+  }
+}
+
+export function serializeLocks(locks: ReadonlySet<string>): string {
+  return JSON.stringify([...locks].sort());
+}
+
 export function canPlace(box: GraphBox, id: string, slots: GraphBoxes, placed: GraphBoxes, height: number): boolean {
   const { x, y, width, height: boxHeight } = box;
   if (x < width / 2 + 4 || x > GRAPH_WIDTH - width / 2 - 4 || y < boxHeight / 2 + 4 || y > height - boxHeight / 2 - 4) return false;

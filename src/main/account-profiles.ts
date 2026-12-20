@@ -6,6 +6,9 @@ export type AccountProvider = 'claude' | 'codex';
 type Entry = { id: string; provider: AccountProvider; label: string };
 export type AccountProfile = Entry & { source: 'managed'; fingerprint: string; unrestricted: false; bin: AccountProvider; args: string[]; home: string };
 export const isManagedAccountId = (id: unknown): id is string => typeof id === 'string' && /^acct_[a-f0-9]{24}$/.test(id);
+export const SHELL_LAUNCHER_IDS = ['dc', 'dcm', 'dcx', 'dcxm'] as const;
+export type ShellLauncherId = typeof SHELL_LAUNCHER_IDS[number];
+export const isShellLauncherId = (id: string): id is ShellLauncherId => SHELL_LAUNCHER_IDS.some(launcherId => launcherId === id);
 function label(value: unknown): string {
   if (typeof value !== 'string' || !value.trim() || value.length > 80 || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Account label must contain 1–80 printable characters.');
   return value.trim();
@@ -30,6 +33,27 @@ export function createAccountProfileStore(baseDir: string) {
   if (!present(homes)) mkdirSync(homes, { mode: 0o700 });
   directory(homes);
   const file = join(base, 'account-profiles.json');
+  const shellLabelsFile = join(base, 'shell-launcher-labels.json');
+  const readShellLabels = (): Partial<Record<ShellLauncherId, string>> => {
+    directory(base);
+    if (!present(shellLabelsFile)) return {};
+    try {
+      if (!lstatSync(shellLabelsFile).isFile()) throw new Error();
+      const labels = JSON.parse(readFileSync(shellLabelsFile, 'utf8'));
+      if (!labels || typeof labels !== 'object' || Array.isArray(labels)) throw new Error();
+      for (const [id, value] of Object.entries(labels)) {
+        if (!isShellLauncherId(id) || label(value) !== value) throw new Error();
+      }
+      return labels;
+    } catch { throw new Error('Saved launcher names are unreadable.'); }
+  };
+  const saveJson = (destination: string, data: object) => {
+    const tmp = join(base, `.accounts-${randomBytes(12).toString('hex')}.tmp`);
+    const fd = openSync(tmp, 'wx', 0o600);
+    try { writeFileSync(fd, JSON.stringify(data, null, 2) + '\n'); fsyncSync(fd); }
+    finally { closeSync(fd); }
+    renameSync(tmp, destination);
+  };
   const read = (): Entry[] => {
     directory(base); directory(homes);
     if (!present(file)) return [];
@@ -52,14 +76,7 @@ export function createAccountProfileStore(baseDir: string) {
     return { ...entry, source: 'managed', home, bin: entry.provider, args: [], unrestricted: false,
       fingerprint: createHash('sha256').update(JSON.stringify([entry.id, entry.provider, home])).digest('hex') };
   };
-  const save = (entries: Entry[]) => {
-    // Exclusive temporary files and rename keep readers on either complete catalog revision.
-    const tmp = join(base, `.accounts-${randomBytes(12).toString('hex')}.tmp`);
-    const fd = openSync(tmp, 'wx', 0o600);
-    try { writeFileSync(fd, JSON.stringify({ version: 1, profiles: entries }, null, 2) + '\n'); fsyncSync(fd); }
-    finally { closeSync(fd); }
-    renameSync(tmp, file);
-  };
+  const save = (entries: Entry[]) => saveJson(file, { version: 1, profiles: entries });
   const mutate = <T>(action: () => T): T => {
     directory(base);
     const lock = join(base, '.catalog-write-lock');
@@ -68,6 +85,15 @@ export function createAccountProfileStore(baseDir: string) {
     try { return action(); } finally { rmdirSync(lock); }
   };
   return {
+    shellLabels: readShellLabels,
+    renameShellLauncher(id: ShellLauncherId, value: unknown): string {
+      return mutate(() => {
+        if (!isShellLauncherId(id)) throw new Error('Account launcher is unavailable.');
+        const name = label(value);
+        saveJson(shellLabelsFile, { ...readShellLabels(), [id]: name });
+        return name;
+      });
+    },
     list(): AccountProfile[] {
       return read().flatMap(entry => { try { return [profile(entry)]; } catch { return []; } });
     },

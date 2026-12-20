@@ -8,9 +8,9 @@
 // Each result names the exact fix. Exit 0 means signed in; any other exit means signed out; a
 // timeout or a spawn error is "unknown" and is not flagged.
 import { createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
-import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { execFile, spawn } from 'node:child_process';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, isAbsolute, join } from 'node:path';
 import { LAUNCHER_AUTH_ENV } from './council-account-launchers';
 
 export type SignInEngine = 'claude' | 'codex';
@@ -46,6 +46,62 @@ export function resolveSignInAccountHome(engine: SignInEngine, account?: SignInA
 }
 export function signInAccountKey(engine: SignInEngine, account?: SignInAccount, env: NodeJS.ProcessEnv = process.env): string {
   return createHash('sha256').update(JSON.stringify([engine, account?.id ?? 'default', account?.fingerprint ?? '', resolveSignInAccountHome(engine, account, env), account?.bin ?? engine])).digest('hex');
+}
+
+const ACCOUNT_READ_TIMEOUT_MS = 5000;
+const ACCOUNT_OUTPUT_LIMIT = 64 * 1024;
+
+function accountEmailValue(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length <= 254 && /^[^\s@\p{Cc}]+@[^\s@\p{Cc}]+$/u.test(value) ? value : undefined;
+}
+
+function claudeAccountEmail(bin: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  return new Promise(resolve => {
+    execFile(bin, ['auth', 'status', '--json'], {
+      env, cwd: tmpdir(), timeout: ACCOUNT_READ_TIMEOUT_MS, maxBuffer: ACCOUNT_OUTPUT_LIMIT, windowsHide: true,
+    }, (error, stdout) => {
+      if (error) return resolve(undefined);
+      try {
+        const status = JSON.parse(stdout);
+        resolve(status?.loggedIn === true ? accountEmailValue(status.email) : undefined);
+      } catch { resolve(undefined); }
+    });
+  });
+}
+
+function codexAccountEmail(bin: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  return new Promise(resolve => {
+    const child = spawn(bin, ['app-server'], { env, cwd: tmpdir(), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    const finish = (email?: string) => { clearTimeout(timer); child.kill(); resolve(email); };
+    const timer = setTimeout(finish, ACCOUNT_READ_TIMEOUT_MS);
+    const send = (message: object) => child.stdin.write(`${JSON.stringify(message)}\n`);
+    let buffer = '';
+    let bytes = 0;
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      bytes += Buffer.byteLength(chunk);
+      if (bytes > ACCOUNT_OUTPUT_LIMIT) return finish();
+      const lines = (buffer + chunk).split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        try {
+          const message = JSON.parse(line);
+          if (message?.id === 1) {
+            if (!message.result) return finish();
+            send({ method: 'initialized' });
+            send({ id: 2, method: 'account/read', params: { refreshToken: false } });
+          }
+          if (message?.id === 2) {
+            const account = message.result?.account;
+            return finish(account?.type === 'chatgpt' ? accountEmailValue(account.email) : undefined);
+          }
+        } catch { return finish(); }
+      }
+    });
+    child.stdin.on('error', () => finish());
+    child.on('error', () => finish());
+    child.on('close', () => finish());
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'paramount', version: '1.0.0' } } });
+  });
 }
 
 export function createSignInMonitor(opts: { path: (engine: SignInEngine) => string | null; resolvePath?: (engine: SignInEngine) => Promise<string | null>; now?: () => number; run?: Run }) {
@@ -112,6 +168,21 @@ export function createSignInMonitor(opts: { path: (engine: SignInEngine) => stri
         expired.set(key, new Date(now()).toISOString());
         probed.delete(key);
       }
+    },
+    /** Read the selected account's display email through its CLI. */
+    async accountEmail(engine: SignInEngine, account: SignInAccount): Promise<string | undefined> {
+      try {
+        const bin = (account.bin && isAbsolute(account.bin) ? account.bin : null)
+          ?? opts.path(engine) ?? await opts.resolvePath?.(engine);
+        if (!bin) return undefined;
+        const env = { ...process.env } as NodeJS.ProcessEnv;
+        for (const name of LAUNCHER_AUTH_ENV) delete env[name];
+        env[engine === 'codex' ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR'] = resolveSignInAccountHome(engine, account);
+        const extra = [dirname(bin), dirname(process.execPath)];
+        const existing = (env.PATH ?? '').split(':').filter(Boolean);
+        env.PATH = [...new Set([...extra, ...existing])].join(':');
+        return await (engine === 'claude' ? claudeAccountEmail(bin, env) : codexAccountEmail(bin, env));
+      } catch { return undefined; }
     },
   };
 }

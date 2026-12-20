@@ -7,6 +7,7 @@ import type { HarnessConfig, ScheduledMission } from './config';
 import type { ParamountAgentDiscovery, ParamountAgentImport, ParamountAgentSource, ParamountDiagnostics, ParamountDiagnosticsSave, ParamountErrorCode, ParamountEvent, ParamountResult, ParamountCommand, ParamountPrereqReport, ParamountSourceWarning } from '../preload/paramount';
 import { createSpan, type Span } from './paramountObservability';
 import { dispatchHomeChats, type HomeChatsDeps } from './paramount-home-chats';
+import { dispatchProducts, type ProductsDeps, PRODUCTS_COMMANDS, type ParamountProductsCommand } from './paramount-products';
 import type { ParamountHomeChatsCommand } from '../preload/paramount';
 import { normalizeWeekly } from '../shared/weeklySchedule';
 import { AGENT_SOURCES, discoverAgents, findAgents, toHireManifest, type AgentSourceRoots } from './agentSources';
@@ -16,6 +17,7 @@ import { runShellCommand, type ParamountShellDeps } from './paramount-shell';
 import { runTerminalCommand, type ParamountTerminalDeps } from './paramount-terminal';
 import type { ParamountArtifactMap } from '../preload/paramount';
 import { dispatchTeam, type ParamountTeamDeps } from './paramount-team';
+import { dispatchRules, type ParamountRulesDeps } from './paramount-floor-rules';
 import { AGENT_PROVIDER_PRESETS } from '../shared/agentProvider';
 
 const DIAGNOSTICS_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}\.json$/;
@@ -32,9 +34,12 @@ export interface ParamountDeps extends Partial<Pick<HomeChatsDeps, 'send' | 'mes
   setAgentTokenCap(id: string, cap: number): void;
   setNotifications(on: boolean): void;
   saveSettings?(patch: Partial<HarnessConfig>): void;
-  savePreference(key: 'profile' | 'setup' | 'home' | 'chats' | 'objectives' | 'signInReminders', value: Record<string, unknown>): void;
+  savePreference(key: 'profile' | 'setup' | 'home' | 'chats' | 'objectives' | 'signInReminders' | 'products', value: Record<string, unknown>): void;
+  productsPreference(): Record<string, unknown>;
   /** First-run floor setup (`setup.complete`); absent means unsupported. */
   floorSetup?: FloorSetupDeps;
+  /** NSC-255 floor rules (`rules.*`); absent means unsupported. */
+  rules?: ParamountRulesDeps;
   appendEvent(event: ParamountEvent): void;
   /** False while no floor is chosen (fresh profile in Setup); see paramount-pre-floor.ts. */
   floorLogAvailable?(): boolean;
@@ -153,6 +158,7 @@ export function dispatchParamount(command: unknown, deps: ParamountDeps, span: S
   if (isBoardCommand(command.type)) return dispatchBoard(command, deps, span);
   const setup = dispatchFloorSetup(command, deps.floorSetup, span); if (setup) return setup;
   const team = dispatchTeam(command, deps, span); if (team) return team;
+  const rules = dispatchRules(command, deps, span); if (rules) return rules;
   if (command.type === 'terminal.artifacts') {
     // git runs off the main thread; the answer follows when it is done.
     const r = runTerminalCommand(command, deps.terminal, deps.agents(), span.cid, fail);
@@ -461,6 +467,7 @@ export function dispatchParamount(command: unknown, deps: ParamountDeps, span: S
         break;
       }
       case 'ask.reply': case 'ask.dismiss': case 'home.layout': case 'home.objectives': case 'chats.view': { const r = dispatchHomeChats(command as unknown as ParamountHomeChatsCommand, deps, fail, () => { writeAttempted = true; }); if (r) return r; break; }
+      case 'products.set': case 'products.delete': case 'products.assign': { const r = dispatchProducts(command as unknown as ParamountProductsCommand, deps as unknown as ProductsDeps, fail, () => { writeAttempted = true; }); if (r) return r; break; }
       case 'shell.openExternal': case 'shell.openIn': return runShellCommand(command, deps.shell, span.cid, fail);
       case 'layout.panels':
         return fail('UNSUPPORTED', 'Team panel layout is a renderer-local preference');

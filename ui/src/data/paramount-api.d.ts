@@ -281,7 +281,7 @@ export interface ParamountBoardPreferences {
 }
 export type ParamountOpenApp = 'warp' | 'vscode';
 /** `parentId` is another card's key; '' clears it. The core refuses a missing parent, the card itself and cycles. */
-export type ParamountCardPatch = Partial<{ title: string; description: string; priority: 1 | 2 | 3; assignee: string; parentId: string }>;
+export type ParamountCardPatch = Partial<{ title: string; description: string; priority: 1 | 2 | 3; assignee: string; parentId: string; blockItems: string[] }>;
 /** Board commands, handled by src/main/paramount-board.ts. Send them through `paramountDispatch`. */
 export type ParamountBoardCommand =
   | { type: 'board.columns'; order: ParamountCardStatus[] }
@@ -374,6 +374,49 @@ export type ParamountTeamResult = Extract<ParamountResult, { ok: true }> & {
   createdTeam?: ParamountOrganization['teams'][number];
   delegated?: { parentKey: string; childKeys: string[] };
   hire?: ParamountHirePlan;
+};
+
+// NSC-255: floor rules (Settings > Floor rules, Customize Rules at floor creation).
+export type ParamountRuleWhen = 'always' | 'on-start' | 'before-commit' | 'before-push' | 'before-pr' | 'before-done';
+export type ParamountRuleKind = 'require' | 'forbid' | 'prefer';
+export interface ParamountRuleProblem {
+  level: 'error' | 'warning';
+  code: 'invalid' | 'unsafe' | 'conflict' | 'duplicate' | 'redundant' | 'limit' | 'unreadable';
+  /** Plain language, shown as is. */
+  message: string;
+  /** The draft rule (0-based) it is about. */
+  index?: number;
+  studioRuleId?: string;
+}
+export interface ParamountStudioRule { id: string; text: string; why: string }
+export interface ParamountFloorRule { id: string; text: string; when: ParamountRuleWhen; kind: ParamountRuleKind; source: 'you' | 'paramount'; addedAt: string }
+export interface ParamountRuleSuggestion { id: string; text: string; when: ParamountRuleWhen; kind: ParamountRuleKind; reason?: string; from: string; suggestedAt: string; problems: ParamountRuleProblem[] }
+export interface ParamountFloorRules {
+  /** Built in, protected: they apply to every floor and cannot be changed. */
+  studio: ParamountStudioRule[];
+  /** This floor's own rules; they add to the Studio rules. */
+  rules: ParamountFloorRule[];
+  /** Waiting for review; none is active until approved. */
+  suggestions: ParamountRuleSuggestion[];
+  revision: string;
+  problems: ParamountRuleProblem[];
+}
+export interface ParamountRuleCheck { rules: Array<{ id?: string; text: string; when: ParamountRuleWhen; kind: ParamountRuleKind }>; problems: ParamountRuleProblem[] }
+export type ParamountRulesCommand =
+  | { type: 'rules.get' }
+  /** Read-only, works before a floor exists: validates and structures draft rules. */
+  | { type: 'rules.check'; rules: Array<{ id?: string; text: string }> }
+  | { type: 'rules.save'; rules: Array<{ id?: string; text: string }>; expected?: string }
+  /** Removes this floor's rules; Studio rules and queued suggestions stay. */
+  | { type: 'rules.reset'; expected?: string }
+  | { type: 'rules.suggestion'; id: string; decision: 'approve' | 'reject'; text?: string; expected?: string }
+  /** Suggestions from the connected repos, and a request to Paramount for more. */
+  | { type: 'rules.suggest' };
+export type ParamountRulesResult = Extract<ParamountResult, { ok: true }> & {
+  floorRules?: ParamountFloorRules;
+  ruleCheck?: ParamountRuleCheck;
+  suggested?: number;
+  askedParamount?: boolean;
 };
 
 // lane e-terminal

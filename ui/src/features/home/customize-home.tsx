@@ -6,13 +6,14 @@ import { SlidersHorizontal } from '@/components/animate-ui/icons/sliders-horizon
 import { cn } from '@/lib/utils';
 import type { HomeDensity, HomeLayout, TileSize } from '@/data/types';
 
-export type HomeTileId = 'objectives' | 'asks' | 'activity' | 'closed' | 'wins';
-export const HOME_TILES: { id: HomeTileId; label: string; size: TileSize }[] = [
+export type HomeTileId = 'objectives' | 'asks' | 'activity' | 'closed' | 'wins' | 'products';
+export const HOME_TILES: { id: HomeTileId; label: string; size: TileSize; defaultHidden?: boolean }[] = [
   { id: 'objectives', label: 'Main objectives', size: 'md' },
   { id: 'asks', label: 'Ask me', size: 'md' },
   { id: 'activity', label: 'Agent activity', size: 'md' },
   { id: 'closed', label: 'Recently closed', size: 'sm' },
   { id: 'wins', label: 'What went well', size: 'sm' },
+  { id: 'products', label: 'Products in progress', size: 'sm', defaultHidden: true },
 ];
 const DENSITIES: { value: HomeDensity; label: string }[] = [{ value: 'compact', label: 'Compact' }, { value: 'comfortable', label: 'Comfortable' }, { value: 'spacious', label: 'Spacious' }];
 const SIZES: { value: TileSize; label: string }[] = [{ value: 'sm', label: 'S' }, { value: 'md', label: 'M' }, { value: 'lg', label: 'L' }];
@@ -23,7 +24,8 @@ export function resolveTiles(layout: HomeLayout | undefined) {
   const order = [...(layout?.order ?? []).filter((id): id is HomeTileId => known.has(id as HomeTileId)), ...HOME_TILES.map((t) => t.id)];
   return [...new Set(order)].map((id) => {
     const saved = layout?.tiles?.[id];
-    return { id, label: known.get(id)!.label, size: saved?.size ?? known.get(id)!.size, hidden: saved?.hidden === true };
+    const def = known.get(id)!;
+    return { id, label: def.label, size: saved?.size ?? def.size, hidden: saved?.hidden !== undefined ? saved.hidden : (def.defaultHidden === true) };
   });
 }
 

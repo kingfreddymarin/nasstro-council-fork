@@ -21,7 +21,9 @@ import { performance } from 'node:perf_hooks';
 import { homedir, release as osRelease, type as osType, totalmem, freemem } from 'node:os';
 import { request as httpsRequest } from 'node:https';
 import { PtyManager, type SpawnOptions } from './pty';
-import { createSideAgents, isSideAgentPty, sideAgentSnapshot } from './side-agent';
+import { createSideAgents, isSideAgentPty, sideAgentProfile, sideAgentSnapshot } from './side-agent';
+import { createSideAgentModelCatalog } from './side-agent-models';
+import { buildPtyEnv } from './ptyEnv';
 import { createSnapshotCommandDiscovery, fallbackCommandPath, installedSnapshotEngines, probeLoginShellCommand, snapshotCommandTools, snapshotSignInPath } from './snapshotCommandDiscovery';
 import { dispatchParamount, type ParamountPrereqPlan, type ParamountPrereqStartPlan } from './paramount';
 import { createBoardDeps, isBoardDispatchSender, isBoardOwnerSender } from './paramount-board';
@@ -37,7 +39,7 @@ import { createAutoModeExpiry, normalizeAutoModePatch, touchesAutoModeExpiry } f
 import { defaultMunderHive, type AgentSourceRoots } from './agentSources';
 import { buildDiagnostics, installCrashCapture, newErrorId, redact, traced, type LogSink } from './paramountObservability';
 import { createOrchestratorStartWatch } from './orchestrator-start';
-import { resolveCommand as resolveCliCommand, isSafeCommandName } from './shellEnv';
+import { resolveCommand as resolveCliCommand, isSafeCommandName, userShellPath } from './shellEnv';
 import { createClaudeChannelUpdater } from './claude-channel-recovery';
 import { initAutoUpdater, abortPendingRestart } from './updater';
 import { RealtimeFloorWatcher } from './realtimeFloorWatcher';
@@ -89,7 +91,8 @@ import type { SpawnFailReason } from './analytics';
 import { IntegrationBroker } from './integrationBroker';
 import { accessFor, withAccess } from './accessMatrix';
 import { probePort } from './portProbe';
-import { createAccountProfileStore } from './account-profiles';
+import { createAccountProfileStore, isManagedAccountId, isShellLauncherId } from './account-profiles';
+import { getAccountUsageList } from './account-usage';
 import { signInAccountKey, resolveSignInAccountHome, createSignInMonitor, type SignInAccount, type SignInEngine } from './engine-signin';
 import * as integrations from './integrations';
 import { validateBaseUrl, buildAuthHeaders, resolveUpstreamUrl, secretRefFor, authTypeNeedsSecret, INTEGRATION_TEMPLATES } from '../shared/integrations';
@@ -101,6 +104,7 @@ import { textContextMenuTemplate } from './text-context-menu';
 import { ControlRegistry } from './control';
 import { WorkerWakeWatchdog, WORKER_WAKE_REPORT_MS, WORKER_WAKE_IDLE_MS, activityEvidenceAt, type WorkerWakeFacts } from './workerWake';
 import { agentActivity, type ActivityFacts } from './paramount-activity';
+import { detectProviderLimit } from './provider-limit';
 import { lagOp, startLagProbe } from './lag-probe';
 import { createSnapshotStageTimer, type SnapshotStage } from './paramountSnapshotTiming';
 import { createSnapshotStageCapture } from './snapshotStageCapture';
@@ -1241,6 +1245,8 @@ function paramountActivity(): ReturnType<typeof agentActivity> {
     const ptyId = ptyForAgent(id);
     const u = usageById.get(id);
     const spans = snap.spans[id] ?? [];
+    const tail = ptyId ? ptyManager.tailFor(ptyId) : undefined;
+    const idleMs = (ptyId ? ptyManager.idleFor(ptyId) : undefined) ?? 0;
     facts[id] = {
       lastOutputAt: ptyId ? ptyManager.lastOutputAt(ptyId) : undefined,
       tokens: u ? u.input + u.output + u.cacheRead + u.cacheCreation : undefined,
@@ -1252,6 +1258,7 @@ function paramountActivity(): ReturnType<typeof agentActivity> {
       breaker: breaker.levelFor(id),
       lastTool: spans.length ? spans[spans.length - 1].tool : null,
       context: hookServer.contextFor(id) ?? null,
+      providerLimited: tail ? detectProviderLimit(tail, idleMs) : false,
     };
   }
   return agentActivity(facts, Date.now(), WORKER_WAKE_IDLE_MS);
@@ -3256,9 +3263,33 @@ const sideAgents = createSideAgents(sideAgentPtys, () => {
 }, (owner, disposedPtyId) => {
   try { if (!owner.isDestroyed()) owner.send('side-agent:changed', disposedPtyId); }
   catch { /* renderer closed during delivery */ }
+}, () => {
+  const configured = readConfig().sideAgentPersona;
+  if (configured === null) return null; // None — no system prompt
+  if (configured === undefined) return undefined; // default "Floor assistant"
+  const agent = hive.registry().agents[configured];
+  if (!agent) return undefined; // agent not found, fall back to default
+  return { id: agent.id, name: agent.name, role: agent.role };
+}, (provider) => sideAgentModels.resolve(provider, readConfig().sideAgentModels?.[provider]));
+
+// Model discovery runs off the main thread (async child process, timed out) and only when
+// the side agent asks, so it never delays app startup. It lists from the same isolated,
+// credential-free profile the side agent launches with.
+const sideAgentModels = createSideAgentModelCatalog({
+  commandPath: (command) => sideAgentPtys.commandPath(command),
+  isolatedProfile: (provider, scratch) => {
+    const { cwd, env } = sideAgentProfile(provider, scratch);
+    const userPath = process.platform === 'win32' ? (process.env.PATH || '') : userShellPath();
+    return { cwd, env: buildPtyEnv(process.env, userPath, env, process.platform, [], false) };
+  },
+  log: (message, error) => console.warn(message, error instanceof Error ? error.message : error),
 });
 
 ipcMain.handle('side-agent:state', (evt) => sideAgents.state(evt.sender));
+ipcMain.handle('side-agent:models', (_evt, provider: unknown, refresh: unknown) => {
+  if (provider !== 'opencode' && provider !== 'claude') return { provider, status: 'error', models: [], error: 'Unknown provider.' };
+  return sideAgentModels.list(provider, refresh === true);
+});
 ipcMain.handle('side-agent:act', (evt, action: unknown, provider: unknown) => {
   if (action === 'stop') return sideAgents.stop(evt.sender);
   if (action === 'start' || action === 'restart') return sideAgents.launch(evt.sender, provider, action === 'restart');
@@ -3798,7 +3829,7 @@ function paramountPreferences(): Record<string, unknown> {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Paramount preferences are corrupt');
   return parsed as Record<string, unknown>;
 }
-function saveParamountPreference(key: 'profile' | 'setup' | 'home' | 'chats' | 'objectives' | 'board' | 'signInReminders', value: Record<string, unknown>): void {
+function saveParamountPreference(key: 'profile' | 'setup' | 'home' | 'chats' | 'objectives' | 'board' | 'signInReminders' | 'products', value: Record<string, unknown>): void {
   const root = hive.root();
   if (!root) throw new Error('hive disabled (no harnessHome)');
   hive.ensureHive();
@@ -4681,7 +4712,15 @@ ipcMain.handle('paramount:dispatch', (evt, command: unknown) => traced('paramoun
   shell: paramountShellDeps((url) => shell.openExternal(url), (step) => paramountLog(step)),
   terminal: { messages: (agentId) => hive.voiceMessages({ agentId, limit: 200 }), logStep: (step) => paramountLog(step) },
   team: paramountTeamDeps(evt.sender),
+  // NSC-255: floor rules live in this floor's hive; suggestions come from its connected repos and the orchestrator.
+  rules: {
+    hiveRoot: () => (hive.enabled() ? hive.root() : null),
+    repos: () => readConfig().registeredRepos ?? [],
+    orchestratorId: () => hive.registry().godId ?? undefined,
+    askOrchestrator: (agentId, subject, body) => { hive.send({ to: agentId, act: 'request', subject, body, requires_reply: false }, 'human'); },
+  },
   savePreference: saveParamountPreference,
+  productsPreference: () => { const p = paramountPreferences(); return p.products && typeof p.products === 'object' && !Array.isArray(p.products) ? p.products as Record<string, unknown> : {}; },
   // lane b-home-chats: ask replies are mailed as the human; direct questions are looked up by id.
   send: (msg) => { const sent = hive.send(msg, 'human'); analytics.trackMessageSent('hive'); return { ok: !!sent?.id }; },
   message: (id) => hive.voiceMessages({ id, limit: 1 })[0] ?? null,
@@ -5143,6 +5182,37 @@ ipcMain.handle('app:resetAll', () => {
   // floor process must return to the picker instead of reopening its wiped home.
   app.relaunch({ args: switchRelaunchArgs(process.argv.slice(1)) });
   app.exit(0);
+});
+
+// ─── IPC: account-level token usage (NSC-270) ────────────────────────────────
+ipcMain.handle('account-usage:get', async () => {
+  const profiles = currentAccountDiscovery().profiles;
+  const emails = await Promise.all(profiles.map(async profile => {
+    if (profile.provider !== 'claude' && profile.provider !== 'codex') return undefined;
+    engineSignIn.status(profile.provider, profile);
+    return engineSignIn.accountEmail(profile.provider, profile);
+  }));
+  const verifiedEmails = new Map(profiles.map((profile, i) => [profile.fingerprint, emails[i]]));
+  const withEmail = currentAccountDiscovery().profiles.map(profile => ({
+    ...profile,
+    email: verifiedEmails.get(profile.fingerprint),
+  }));
+  return getAccountUsageList(withEmail, (engine, account) => engineSignIn.status(engine, account));
+});
+ipcMain.handle('account-usage:rename', (_evt, id: unknown, name: unknown) => {
+  if (typeof id !== 'string' || typeof name !== 'string') {
+    return { ok: false, error: 'Invalid rename request.' };
+  }
+  try {
+    const store = deviceAccountProfiles();
+    if (isManagedAccountId(id)) return { ok: true, name: store.rename(id, name).label };
+    if (isShellLauncherId(id) && launcherDiscovery.current().profiles.some(profile => profile.id === id)) {
+      return { ok: true, name: store.renameShellLauncher(id, name) };
+    }
+    return { ok: false, error: 'Account launcher is unavailable.' };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Could not rename launcher.' };
+  }
 });
 
 // ─── IPC: token telemetry (real usage + est. cost from CC transcripts) ───────

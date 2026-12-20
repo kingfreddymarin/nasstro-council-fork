@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { canPlace, keyboardGraphMove, placeGraphNodes, type GraphBoxes, type GraphPositions, type Point } from './graph-model';
+import { canPlace, keyboardGraphMove, placeGraphNodes, readLocks, serializeLocks, type GraphBoxes, type GraphPositions, type Point } from './graph-model';
 
 const directions: Record<string, Point> = {
   ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 },
@@ -33,6 +33,7 @@ type Drag = {
 
 export function useGraphPlacement(storageKey: string, slots: GraphBoxes, height: number, svg: React.RefObject<SVGSVGElement | null>) {
   const [saved, setSaved] = React.useState(() => readPositions(storageKey));
+  const [locks, setLocks] = React.useState(() => readLocks(storageKey));
   const [preview, setPreview] = React.useState<{ id: string; point: Point }>();
   const [notice, setNotice] = React.useState('');
   const drag = React.useRef<Drag | null>(null);
@@ -75,6 +76,30 @@ export function useGraphPlacement(storageKey: string, slots: GraphBoxes, height:
     }
   }
 
+  function saveLocks(next: Set<string>) {
+    setLocks(next);
+    try {
+      localStorage.setItem(storageKey + ':locked', serializeLocks(next));
+    } catch {}
+  }
+
+  function toggleLock(id: string, label: string) {
+    const next = new Set(locks);
+    if (next.has(id)) {
+      next.delete(id);
+      setNotice(`${label} unlocked.`);
+    } else {
+      // Pin the current auto-layout position when locking so it survives a layout recalculation.
+      if (!saved[id]) {
+        const current = placed[id];
+        if (current) save({ ...saved, [id]: { x: current.x, y: current.y } });
+      }
+      next.add(id);
+      setNotice(`${label} locked.`);
+    }
+    saveLocks(next);
+  }
+
   function move(id: string, label: string, point: Point) {
     const { x, y } = point;
     if (x === placed[id]?.x && y === placed[id]?.y) return;
@@ -87,7 +112,26 @@ export function useGraphPlacement(storageKey: string, slots: GraphBoxes, height:
     setPreview(undefined);
   }
 
-  function bind(id: string, label: string, open: () => void, onOtherKey?: (e: React.KeyboardEvent) => void): React.SVGProps<SVGGElement> {
+  function bind(id: string, label: string, open: () => void, onOtherKey?: (e: React.KeyboardEvent) => void, locked = false): React.SVGProps<SVGGElement> {
+    if (locked) {
+      return {
+        role: 'button',
+        tabIndex: 0,
+        className: 'select-none outline-none cursor-default [&:focus-visible>rect:first-child]:stroke-black dark:[&:focus-visible>rect:first-child]:stroke-white',
+        onClick: (event) => {
+          if (event.detail > 0 && suppressClick.current) return;
+          open();
+        },
+        onKeyDown: (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            if (!event.repeat) open();
+          } else {
+            onOtherKey?.(event);
+          }
+        },
+      };
+    }
     return {
       role: 'button',
       tabIndex: 0,
@@ -155,8 +199,9 @@ export function useGraphPlacement(storageKey: string, slots: GraphBoxes, height:
   function reset() {
     cancelDrag();
     save({});
+    saveLocks(new Set());
     setNotice('Graph layout reset.');
   }
 
-  return { displayed, bind, notice, reset, canReset: Object.keys(saved).length > 0 };
+  return { displayed, bind, notice, reset, canReset: Object.keys(saved).length > 0 || locks.size > 0, locks, toggleLock };
 }
