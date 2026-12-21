@@ -1,0 +1,10 @@
+status: validated
+owner: kingfreddymarin/nasstro-council-fork
+instrumentation: src/main/paramountObservability.ts gives every Paramount IPC call a correlation id (cid) and a paramount-op start/end line with duration and outcome; agent exits, expected process exits and the terminal stuck-draft job write structured lines through the hive appendLog sink.
+error_capture: Uncaught exceptions, unhandled rejections and genuine render/child process faults write one redacted 0600 report to <hive>/crashes/ (newest 50 kept) plus a crash line; failures returned to the renderer carry an errorId that matches a paramount-error line. SIGTERM quits are logged as expected exits, not crashes.
+logs: Structured, redacted JSON lines in <hive>/log.jsonl (kinds include paramount-op, paramount-error, crash, process-exit, agent-exit, terminal-draft-watchdog); terminal text and secrets are never logged.
+metrics: paramount-op lines carry per-operation duration; terminal-draft-watchdog lines carry per-scan sent and skipped counts by reason; product analytics are documented separately in TELEMETRY.md.
+traces: The correlation id links the start, end and error lines of one operation, and the errorId links a user-visible failure to its stack and context; there is no distributed tracing because the app is a local desktop process.
+alerting: No remote alerting exists for a local desktop app. Crash reports and the diagnostics bundle are the operator signal, and the validation command below fails delivery on any regression in crash classification, log redaction or terminal automation guards.
+validation_command: npm run typecheck && node --test test/paramount-observability.test.cjs test/agent-exit-record.test.cjs test/terminal-automation.test.cjs test/claude-permissions-config.test.cjs
+evidence: test/paramount-observability.test.cjs

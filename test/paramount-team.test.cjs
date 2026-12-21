@@ -98,6 +98,15 @@ test('agent.switch accepts explicit provider default when launchers were discove
   assert.equal(called, true);
 });
 
+test('agent.switch auth failure propagates the sign-in sentinel message so the Council UI can show inline sign-in', async () => {
+  const signInSentinel = 'Sign in to the selected account and check its status before switching. No session was stopped.';
+  const f = fixture({ switchAgent: async () => ({ ok: false, error: signInSentinel }) });
+  const result = await dispatchParamount({ type: 'agent.switch', agentId: 'jim', provider: 'codex', model: 'gpt-x', launcher: null }, f.deps);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'CONFLICT');
+  assert.ok(result.message?.startsWith('Sign in to the selected account'), `expected sign-in sentinel in CONFLICT message; got: ${result.message}`);
+});
+
 test('team delegation atomically creates a lead parent and owned dependent subtasks then messages each owner', () => {
   const messages = [];
   const { state, deps, root } = fixture({

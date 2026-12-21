@@ -57,3 +57,14 @@ test('live undefined model remains provider default even when next-start prefere
   assert.equal(canSwitchAgent({...input,launcher:a,currentModel:currentSwitchModel(account),model:''}),false);
   assert.equal(canSwitchAgent({...input,launcher:a,currentModel:currentSwitchModel(account),model:'saved-next-start'}),true);
 });
+test('canSwitchAgent returns false when agent is running and sessionIdRecorded is undefined',()=>{
+  assert.equal(canSwitchAgent({...input,launcher:b,agentRunning:true,sessionIdRecorded:undefined}),false);
+});
+test('canSwitchAgent returns true when agent is running and sessionIdRecorded is true',()=>{
+  assert.equal(canSwitchAgent({...input,launcher:b,agentRunning:true,sessionIdRecorded:true}),true);
+});
+test('canSwitchAgent ignores sessionIdRecorded when agent is not running',()=>{
+  const result=canSwitchAgent({...input,launcher:b,agentRunning:false,sessionIdRecorded:undefined});
+  assert.equal(typeof result,'boolean');
+  assert.equal(result,true,'non-running agent with valid input must not be blocked by missing sessionIdRecorded');
+});

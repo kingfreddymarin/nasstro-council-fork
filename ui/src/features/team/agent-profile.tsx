@@ -10,9 +10,10 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { accent } from '@/components/app/status';
 import { ErrorNotice, UnsupportedReason } from '@/components/app/error-notice';
+import { EngineSignInActions } from '@/components/app/engine-sign-in-actions';
 import { ModelSelect } from '@/features/team/hire-sheet';
 import { LauncherSelect } from '@/features/team/launcher-select';
-import { useDispatch, useFloor, useTeamApi, useUnsupported } from '@/data/store';
+import { useDispatch, useFloor, useGetActionError, useTeamApi, useUnsupported } from '@/data/store';
 import { toBackendError, type BackendError } from '@/data/errors';
 import type { ParamountTeamModels } from '@/data/paramount-api';
 import type { Agent } from '@/data/types';
@@ -28,6 +29,7 @@ const formOf = (a: Agent): Form => ({ name: a.name, color: a.color, tokensCap: a
 export function useAgentProfile(agentId: string | null) {
   const agent = useFloor((s) => s.agents.find((a) => a.id === agentId));
   const dispatch = useDispatch();
+  const getActionError = useGetActionError();
   const unsupported = useUnsupported();
   const teamApi = useTeamApi();
   const [form, setForm] = React.useState<Form | null>(null);
@@ -42,6 +44,7 @@ export function useAgentProfile(agentId: string | null) {
   const [switchMessage, setSwitchMessage] = React.useState('');
   const [switchChosen, setSwitchChosen] = React.useState(false);
   const [switching, setSwitching] = React.useState(false);
+  const [switchNeedsSignIn, setSwitchNeedsSignIn] = React.useState(false);
   React.useEffect(() => { setForm(agent ? formOf(agent) : null); }, [agent?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const modelRequest = React.useRef(0);
@@ -93,25 +96,31 @@ export function useAgentProfile(agentId: string | null) {
   };
   const switchEngine = async () => {
     if (!agent || !switchAllowed || switching) return;
-    setSwitching(true); setSwitchMessage('');
+    setSwitching(true); setSwitchMessage(''); setSwitchNeedsSignIn(false);
     const ok = await dispatch({ type: 'agent.switch', agentId: agent.id, provider: switchProvider, model: switchModel, launcher: launcherPick(switchLauncher) });
     if (selectedAgentId.current !== agent.id) return;
+    if (!ok) {
+      const err = getActionError();
+      if (err?.message.includes('Sign in to the selected account')) setSwitchNeedsSignIn(true);
+    }
     setSwitchMessage(ok
       ? `Started a fresh ${switchProvider} session for ${agent.name}. Its old session and history remain; unsaved conversation context was not transferred.`
       : 'Switch failed. The previous session was restored when possible; see the action error for details.');
     setSwitching(false);
     if (ok) loadModels();
   };
-  const switchAllowed = canSwitchAgent({ role: agent?.role ?? '', currentProvider: runningAccount?.provider ?? engineId, currentModel: currentSwitchModel(accountModel), model: switchModel, currentAccount: runningAccount ?? accountModel, provider: switchProvider, launcher: switchLauncher, discovery: models?.launchers, accounts: models?.accounts, chosen: switchChosen });
+  const switchAllowed = canSwitchAgent({ role: agent?.role ?? '', currentProvider: runningAccount?.provider ?? engineId, currentModel: currentSwitchModel(accountModel), model: switchModel, currentAccount: runningAccount ?? accountModel, provider: switchProvider, launcher: switchLauncher, discovery: models?.launchers, accounts: models?.accounts, chosen: switchChosen, agentRunning: !!runningAccount, sessionIdRecorded: agent?.sessionIdRecorded });
+  const switchNotReady = !agent?.sessionIdRecorded && !!runningAccount && !switchAllowed && !switching;
   const needsLauncherRefresh = ['claude', 'codex'].includes(switchProvider) && models?.launchers?.status !== 'ok';
   const blocked = (['color', 'persona', 'tone', 'autonomy', 'yolo'] as const).map((k) => fieldReason(k)).find(Boolean);
 
   return {
     agent, form, setForm, models, model, setModel, teamApi, loadModels, modelsError,
     accountModel, accountSelection, engineId, runningAccount, savedLauncher, fieldReason,
-    switchAllowed, needsLauncherRefresh, switching, switchProvider, setSwitchProvider,
+    switchAllowed, switchNotReady, needsLauncherRefresh, switching, switchProvider, setSwitchProvider,
     switchModel, setSwitchModel, switchLauncher, setSwitchLauncher, setSwitchChosen,
-    switchMessage, switchEngine, blocked, saving, changes, modelChanged, save, restart,
+    switchMessage, switchEngine, switchNeedsSignIn, setSwitchNeedsSignIn,
+    blocked, saving, changes, modelChanged, save, restart,
     restartMessage, dispatch,
   };
 }
@@ -120,9 +129,10 @@ export function AgentProfileForm({ profile, compact = false }: { profile: Return
   const {
     agent, form, setForm, models, model, setModel, teamApi, loadModels, modelsError,
     accountSelection, engineId, runningAccount, savedLauncher, fieldReason,
-    switchAllowed, needsLauncherRefresh, switching, switchProvider, setSwitchProvider,
+    switchAllowed, switchNotReady, needsLauncherRefresh, switching, switchProvider, setSwitchProvider,
     switchModel, setSwitchModel, switchLauncher, setSwitchLauncher, setSwitchChosen,
-    switchMessage, switchEngine, blocked, saving, changes, modelChanged, save, restart,
+    switchMessage, switchEngine, switchNeedsSignIn, setSwitchNeedsSignIn,
+    blocked, saving, changes, modelChanged, save, restart,
     restartMessage, dispatch,
   } = profile;
   if (!agent || !form) return null;
@@ -157,16 +167,31 @@ export function AgentProfileForm({ profile, compact = false }: { profile: Return
           <Label htmlFor="ag-switch-provider">Provider</Label>
           <select id="ag-switch-provider" className="bg-background h-9 rounded-md border px-2 text-sm" value={switchProvider} disabled={switching} onChange={(event) => {
             const provider = event.target.value; setSwitchProvider(provider); setSwitchModel(''); setSwitchChosen(true);
-            setSwitchLauncher(null);
+            setSwitchLauncher(null); setSwitchNeedsSignIn(false);
           }}>
             {(models?.engines ?? []).map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
           </select>
           <ModelSelect id="ag-switch-model" models={models} engineId={switchProvider} value={switchModel} onChange={(value) => { setSwitchModel(value); setSwitchChosen(true); }} />
-          <LauncherSelect discovery={models?.launchers} provider={switchProvider} value={switchLauncher} onChange={(value) => { setSwitchLauncher(value); setSwitchChosen(true); }} />
+          <LauncherSelect discovery={models?.launchers} provider={switchProvider} value={switchLauncher} onChange={(value) => { setSwitchLauncher(value); setSwitchChosen(true); setSwitchNeedsSignIn(false); }} />
           {needsLauncherRefresh && <Button size="sm" variant="outline" onClick={async () => { await dispatch({ type: 'launchers.refresh' }); loadModels(); }}>Refresh account choices</Button>}
           <Button size="sm" variant="outline" disabled={switching || !switchAllowed} onClick={() => void switchEngine()}>{switching ? 'Switching…' : `Switch to ${models?.engines.find((entry) => entry.id === switchProvider)?.label ?? switchProvider} · start fresh`}</Button>
         </fieldset>
+        {switchNotReady && !switching && <span className="text-muted-foreground mt-2 block text-xs" role="status">Recording session identity — the switch becomes available once the session starts. If this message persists, restart the agent to recover.</span>}
         {switchMessage && <span className="text-muted-foreground mt-2 block text-xs" role="status">{switchMessage}</span>}
+        {switchNeedsSignIn && !switching && (switchProvider === 'claude' || switchProvider === 'codex') && (
+          <div className="mt-2">
+            <p className="text-muted-foreground mb-1 text-xs">Sign in to the selected account, then try switching again.</p>
+            <EngineSignInActions
+              provider={switchProvider}
+              state="missing"
+              accountId={switchLauncher?.id}
+              accountFingerprint={switchLauncher?.fingerprint}
+              accountLabel={models?.launchers?.choices.find((c) => c.id === switchLauncher?.id && c.fingerprint === switchLauncher?.fingerprint)?.label}
+              accountSelection={switchLauncher ? 'selected' : 'default'}
+              onResolveAccount={() => { setSwitchNeedsSignIn(false); loadModels(); }}
+            />
+          </div>
+        )}
       </div>}
       <div className="flex items-center gap-3">
         <Label className="flex-1">Daily token budget</Label>

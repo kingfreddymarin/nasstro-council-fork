@@ -258,6 +258,7 @@ export function createElectronProvider(): ElectronProvider {
         ...(liveTarget(string(reporting[id])) ? { reportsTo: string(reporting[id]) } : registryGod && id !== registryGod && registryAgents[registryGod] && liveTarget(registryGod) ? { reportsTo: registryGod } : {}),
         teamIds: orgTeams.filter((team) => team.memberIds.includes(id)).map((team) => team.id),
         teamNames: orgTeams.filter((team) => team.memberIds.includes(id)).map((team) => team.name),
+        ...(typeof source.sessionId === 'string' && source.sessionId.length > 0 ? { sessionIdRecorded: true as const } : {}),
       }; });
       const agentIds = new Set(agents.map((agent) => agent.id));
       const chats = agents.map((agent) => ({ id: `agent:${agent.id}`, kind: 'agent' as const, title: agent.name, agentIds: [agent.id], pinned: agent.role === 'paramount' }));
