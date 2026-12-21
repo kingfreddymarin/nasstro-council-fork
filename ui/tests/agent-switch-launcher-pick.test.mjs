@@ -49,3 +49,16 @@ test('explicit unrestricted consent survives narrowing; nothing else does',()=>{
   assert.equal(launcherPick(null),null);assert.equal(launcherPick(undefined),null);
   assert.deepEqual(fitLauncher({...saved},'claude',{status:'ok',choices:[{id:'dc',provider:'claude',fingerprint:fp,label:'Work',unrestricted:false}]}),{id:'dc',fingerprint:fp});
 });
+
+test('every eligible discovered saved launcher remains a manual switch option',()=>{
+  const choices=[
+    {id:'dc',provider:'claude',fingerprint:fp,label:'Work',unrestricted:false},
+    {id:'dcxm',provider:'claude',fingerprint:other,label:'Personal',unrestricted:false},
+  ];
+  const account={engine:'claude',installed:true,accountSelection:'selected',launcher:saved};
+  for(const selected of choices){
+    const fitted=fitLauncher({id:selected.id,fingerprint:selected.fingerprint},'claude',{status:'ok',choices});
+    assert.deepEqual(fitted,{id:selected.id,fingerprint:selected.fingerprint});
+    assert.equal(canSwitchAgent({role:'agent',currentProvider:'claude',currentModel:'old',model:'old',currentAccount:account,provider:'claude',launcher:fitted,chosen:true,discovery:{status:'ok',choices}}),selected.id!=='dc',selected.id);
+  }
+});

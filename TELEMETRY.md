@@ -60,6 +60,16 @@ It exists to answer one question: after someone gets an agent running, do they
 ever actually talk to it? Without it, an agent that was started and then ignored
 is indistinguishable from one being used every day.
 
+## Local provider-failover diagnostics
+
+Provider usage exhaustion is handled locally. `log.jsonl` may receive a
+`paramount-provider-failover` record containing only the agent id, provider,
+classified reason (`usage` or `monthly-spend`), closed outcome, and selected
+launcher id when one was attempted. It never contains terminal text, account
+homes, launcher fingerprints, credentials, token values, or provider error
+bodies. These local diagnostic records are not analytics events and are never
+sent to PostHog.
+
 ## What is never sent
 
 No prompts. No agent transcripts or output. No file paths, repo names, branch
