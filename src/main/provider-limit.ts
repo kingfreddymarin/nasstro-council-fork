@@ -16,6 +16,7 @@ export const PROVIDER_LIMIT_USAGE_REACHED = 'Usage limit reached';
 export const PROVIDER_LIMIT_MONTHLY_SPEND = "You've hit your monthly spend limit";
 
 const PROVIDER_LIMIT_NEEDLES = [PROVIDER_LIMIT_USAGE_REACHED, PROVIDER_LIMIT_MONTHLY_SPEND];
+export type ProviderLimitReason = 'usage' | 'monthly-spend';
 
 /** Minimum PTY idle time (ms) before we trust a tail scan.
  *  An active PTY whose output happens to contain the needle text is not limited. */
@@ -47,9 +48,15 @@ function stripAnsi(raw: string): string {
  *   • An agent that merely *prints* the needle string while working (PTY is busy).
  *   • A needle that scrolled past — later output covers it.
  */
-export function detectProviderLimit(tail: string, idleMs: number): boolean {
-  if (!tail || idleMs < PROVIDER_LIMIT_IDLE_MS) return false;
+export function classifyProviderLimit(tail: string, idleMs: number): ProviderLimitReason | null {
+  if (!tail || idleMs < PROVIDER_LIMIT_IDLE_MS) return null;
   const stripped = stripAnsi(tail);
   const lastLines = stripped.split('\n').filter((l) => l.trim()).slice(-TAIL_SCAN_LINES).join('\n');
-  return PROVIDER_LIMIT_NEEDLES.some((needle) => lastLines.includes(needle));
+  if (lastLines.includes(PROVIDER_LIMIT_USAGE_REACHED)) return 'usage';
+  if (lastLines.includes(PROVIDER_LIMIT_MONTHLY_SPEND)) return 'monthly-spend';
+  return null;
+}
+
+export function detectProviderLimit(tail: string, idleMs: number): boolean {
+  return classifyProviderLimit(tail, idleMs) !== null;
 }

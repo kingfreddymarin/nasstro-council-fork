@@ -104,7 +104,8 @@ import { textContextMenuTemplate } from './text-context-menu';
 import { ControlRegistry } from './control';
 import { WorkerWakeWatchdog, WORKER_WAKE_REPORT_MS, WORKER_WAKE_IDLE_MS, activityEvidenceAt, type WorkerWakeFacts } from './workerWake';
 import { agentActivity, type ActivityFacts } from './paramount-activity';
-import { detectProviderLimit } from './provider-limit';
+import { classifyProviderLimit, detectProviderLimit } from './provider-limit';
+import { ProviderLimitFailoverCoordinator } from './provider-limit-failover';
 import { lagOp, startLagProbe } from './lag-probe';
 import { createSnapshotStageTimer, type SnapshotStage } from './paramountSnapshotTiming';
 import { createSnapshotStageCapture } from './snapshotStageCapture';
@@ -4385,7 +4386,7 @@ function paramountModelCatalog() {
   return parseModelCatalog(bakedModelCatalog) ?? { version: 1, providers: {} };
 }
 /** Team screen (paramount-team.ts): cards, model catalog and the Add-Agent hire. */
-function paramountTeamDeps(sender: Electron.WebContents): ParamountTeamDeps {
+function paramountTeamDeps(sender: Electron.WebContents | null): ParamountTeamDeps {
   return {
     hiveRoot: () => hive.root(),
     addTask: (task) => hive.enabled() && hive.addTask(task as HiveTask),
@@ -4512,9 +4513,9 @@ function paramountTeamDeps(sender: Electron.WebContents): ParamountTeamDeps {
         paramountOrchestrators.add(agentId);
         orchestratorStart.started(agentId, provider, mode === 'resume' && res.resumed === true, activePty ? true : previousArchived);
       }
-      try { sender.send('hive:agentSpawned', { id: agentId, name: raw.name, provider, cwd: res.worktreePath ?? cwd, role: raw.role, worktreePath: res.worktreePath }); } catch { /* window closed */ }
+      try { sender?.send('hive:agentSpawned', { id: agentId, name: raw.name, provider, cwd: res.worktreePath ?? cwd, role: raw.role, worktreePath: res.worktreePath }); } catch { /* window closed */ }
       if (mode === 'fresh' && res.seedPrompt) {
-        try { sender.send('hive:enqueueToAgent', { targetId: agentId, text: res.seedPrompt }); } catch { /* window closed */ }
+        try { sender?.send('hive:enqueueToAgent', { targetId: agentId, text: res.seedPrompt }); } catch { /* window closed */ }
       }
       if (mode === 'fresh' || isGod) hive.send({ to: agentId, act: 'request', subject: isGod ? 'Start orchestrator' : 'Continue your assigned task', body: [
         isGod ? 'You are the Paramount orchestrator. Read your handoff and Rules, then review board.md, tasks.json and fleet.json. Continue the current floor plan and recover any interrupted assignment.'
@@ -4638,7 +4639,7 @@ function paramountTeamDeps(sender: Electron.WebContents): ParamountTeamDeps {
               errors.push(restored.error ?? 'The previous session could not be resumed. Its files and history remain available for a fresh start.');
             } else {
               if (isGod) { paramountOrchestrators.add(agentId); orchestratorStart.started(agentId, fromProvider, restored.resumed === true, previousArchived); }
-              try { sender.send('hive:agentSpawned', { id: agentId, name: raw.name, provider: fromProvider, cwd, role: raw.role }); } catch { /* window closed */ }
+              try { sender?.send('hive:agentSpawned', { id: agentId, name: raw.name, provider: fromProvider, cwd, role: raw.role }); } catch { /* window closed */ }
             }
           } else {
             const restored = await hive.ensureAgent({ id: agentId, name: raw.name, provider: fromProvider, ...(raw.role ? { role: raw.role } : {}), ...(isGod ? { isGod: true } : {}), cwd }, { preserveAccountHome: true, clearSession: !previousSession, ...(previousSession ? { sessionId: previousSession } : {}) });
@@ -4650,7 +4651,7 @@ function paramountTeamDeps(sender: Electron.WebContents): ParamountTeamDeps {
       });
       if (tx.ok && isGod) { paramountOrchestrators.add(agentId); orchestratorStart.started(agentId, target.provider, false, previousArchived); }
       if (!tx.ok) return { ok: false, error: tx.error, rollbackError: tx.rollbackError };
-      try { sender.send('hive:agentSpawned', { id: agentId, name: raw.name, provider: target.provider, cwd, role: raw.role }); } catch { /* window closed */ }
+      try { sender?.send('hive:agentSpawned', { id: agentId, name: raw.name, provider: target.provider, cwd, role: raw.role }); } catch { /* window closed */ }
       hive.send({ to: agentId, act: 'request', subject: isGod ? 'Continue orchestrating after account or provider switch' : 'Continue after account or provider switch', body: [
         `This is a new ${target.provider} session for your existing agent identity. The prior provider session and its history were retained; its unsaved conversation context was not transferred.`,
         ...(isGod ? ['You remain the Paramount orchestrator for this floor. Review board.md, tasks.json and fleet.json and resume coordinating existing work.'] : []),
@@ -6548,8 +6549,52 @@ function bootstrapHiveServices(): boolean {
 const WORKER_WAKE_POLL_MS = 15_000;
 /** How often the beat verifies the hook socket is bound AND still ours (#277). */
 const HOOK_HEALTH_MS = 15_000;
+const PROVIDER_FAILOVER_POLL_MS = 8_000;
 let workerWakeTimer: ReturnType<typeof setInterval> | null = null;
 let hookHealthTimer: ReturnType<typeof setInterval> | null = null;
+let providerFailoverTimer: ReturnType<typeof setInterval> | null = null;
+let providerFailoverBeatInFlight = false;
+const providerFailover = new ProviderLimitFailoverCoordinator((event) => paramountLog(event));
+
+/** A recognized provider-limit tail becomes one guarded account transition.
+ *  Candidate auth is refreshed before the lifecycle transaction; that transaction
+ *  rechecks it before stopping the current process and owns rollback on failure. */
+async function runProviderLimitFailoverBeat(): Promise<void> {
+  if (providerFailoverBeatInFlight || !hive.enabled()) return;
+  providerFailoverBeatInFlight = true;
+  try {
+    const discovery = currentAccountDiscovery();
+    for (const [agentId, agent] of Object.entries(hive.registry().agents)) {
+      if (agent.archived) { providerFailover.clear(agentId); continue; }
+      const ptyId = ptyForAgent(agentId);
+      const tail = ptyId ? ptyManager.tailFor(ptyId) : undefined;
+      const idleMs = (ptyId ? ptyManager.idleFor(ptyId) : undefined) ?? 0;
+      const reason = tail ? classifyProviderLimit(tail, idleMs) : null;
+      if (!reason) { providerFailover.clear(agentId); continue; }
+      const identity = ptyId ? ptyLaunchIdentity.get(ptyId) : undefined;
+      const provider = identity?.provider ?? agent.provider ?? 'claude';
+      if (!identity || (provider !== 'claude' && provider !== 'codex')) {
+        await providerFailover.observe({ agentId, provider, reason, current: identity?.launcher ?? null, choices: [] }, {
+          signedIn: async () => false,
+          switchTo: async () => ({ ok: false }),
+        });
+        continue;
+      }
+      const model = identity.model ?? agentModelPick(hive.root()!, agentId) ?? '';
+      const team = paramountTeamDeps(null);
+      const result = await providerFailover.observe({ agentId, provider, reason, current: identity.launcher ?? null, choices: discovery.choices }, {
+        signedIn: async (choice) => {
+          const profile = discovery.profiles.find((entry) => entry.id === choice.id && entry.fingerprint === choice.fingerprint && entry.provider === provider);
+          if (!profile) return false;
+          return (await engineSignIn.refresh(provider as SignInEngine, profile)).state === 'signed-in';
+        },
+        switchTo: async (launcher) => team.switchAgent?.(agentId, { provider, model, launcher }) ?? { ok: false },
+      });
+      if (result.outcome === 'no-candidate') breakerToast('Agent account limit reached', `${agent.name || agentId} has no signed-in saved ${provider} launcher available. Sign in or choose an account in Team.`);
+      else if (result.outcome === 'failed') breakerToast('Agent account failover stopped', `${agent.name || agentId} stayed recoverable. Choose a signed-in account in Team and restart it manually.`);
+    }
+  } finally { providerFailoverBeatInFlight = false; }
+}
 
 /** Type the renderer's guarded nudge into one worker's PTY — text first, Enter a
  *  tick later (the exact submitToPty pattern: a single-chunk write would land the
@@ -6662,6 +6707,9 @@ function armAlwaysOnBeats(): void {
   if (workerWakeTimer) clearInterval(workerWakeTimer);
   workerWakeTimer = setInterval(() => { const doneLag = lagOp('worker-wake.beat'); try { runWorkerWakeBeat(); } catch (e) { console.error('[worker-wake beat]', e); } finally { doneLag(); } }, WORKER_WAKE_POLL_MS);
   runWorkerWakeBeat(); // catch-up on arm — power-resume re-arms and drains the backlog
+  if (providerFailoverTimer) clearInterval(providerFailoverTimer);
+  providerFailoverTimer = setInterval(() => { void runProviderLimitFailoverBeat().catch((e) => console.error('[provider failover beat]', e)); }, PROVIDER_FAILOVER_POLL_MS);
+  void runProviderLimitFailoverBeat().catch((e) => console.error('[provider failover beat]', e));
   // The hook socket is the whole control plane; a session where it is silently
   // unbound looks exactly like "no workers have spawned yet" (#277). Verify it
   // — bound, and the path still ours — and re-bind when it is not.

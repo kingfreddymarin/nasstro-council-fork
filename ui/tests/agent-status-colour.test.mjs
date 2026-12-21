@@ -27,7 +27,7 @@ execFileSync('node_modules/.bin/tsc', [
   '--skipLibCheck', join(HERE, '../../src/main/provider-limit.ts'),
 ]);
 const plFile = readdirSync(plDir, { recursive: true }).find((name) => String(name).endsWith('provider-limit.js'));
-const { detectProviderLimit, PROVIDER_LIMIT_USAGE_REACHED, PROVIDER_LIMIT_MONTHLY_SPEND, PROVIDER_LIMIT_IDLE_MS } =
+const { classifyProviderLimit, detectProviderLimit, PROVIDER_LIMIT_USAGE_REACHED, PROVIDER_LIMIT_MONTHLY_SPEND, PROVIDER_LIMIT_IDLE_MS } =
   await import(pathToFileURL(join(plDir, String(plFile))).href);
 
 const IDLE = PROVIDER_LIMIT_IDLE_MS; // alias for readability in tests
@@ -46,6 +46,11 @@ test('detectProviderLimit: usage-reached fixture + idle → true', () => {
 test('detectProviderLimit: monthly-spend fixture + idle → true', () => {
   const fixture = readFileSync(join(fixturesDir, 'claude-monthly-spend-limit.txt'), 'utf8');
   assert.equal(detectProviderLimit(fixture, IDLE), true);
+});
+
+test('classifyProviderLimit: fixtures produce closed reason codes', () => {
+  assert.equal(classifyProviderLimit(readFileSync(join(fixturesDir, 'claude-usage-limit-reached.txt'), 'utf8'), IDLE), 'usage');
+  assert.equal(classifyProviderLimit(readFileSync(join(fixturesDir, 'claude-monthly-spend-limit.txt'), 'utf8'), IDLE), 'monthly-spend');
 });
 
 test('detectProviderLimit: normal working output → false', () => {
